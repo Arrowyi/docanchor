@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or uninstall the eng-doc-guard skill across agent clients."""
+"""Install or uninstall the docanchor skill across agent clients."""
 
 import argparse
 import hashlib
@@ -10,19 +10,26 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
-MANIFEST_NAME = ".managed-by-eng-doc-guard.json"
-ROOT_NAME = "eng-doc-guard"
-COMMAND_NAME = "eng-doc-guard.md"
-COMMAND_SENTINEL = "<!-- eng-doc-guard:command-managed -->"
-VERSION = "1.3.1"
-LOCK_NAME = ".eng-doc-guard-install.lock"
-BAK_NAME = ".eng-doc-guard.bak"
-TMP_PREFIX = ".eng-doc-guard.tmp."
+MANIFEST_NAME = ".managed-by-docanchor.json"
+ROOT_NAME = "docanchor"
+COMMAND_NAME = "docanchor.md"
+COMMAND_SENTINEL = "<!-- docanchor:command-managed -->"
+VERSION = "2.0.0"
+LOCK_NAME = ".docanchor-install.lock"
+BAK_NAME = ".docanchor.bak"
+TMP_PREFIX = ".docanchor.tmp."
+LEGACY_MANIFEST_NAME = ".managed-by-eng-doc-guard.json"
+LEGACY_ROOT_NAME = "eng-doc-guard"
+LEGACY_COMMAND_NAME = "eng-doc-guard.md"
+LEGACY_COMMAND_SENTINEL = "<!-- eng-doc-guard:command-managed -->"
+LEGACY_BAK_NAME = ".eng-doc-guard.bak"
+LEGACY_TMP_PREFIX = ".eng-doc-guard.tmp."
 COMMAND_TMP_SUFFIX = ".tmp."
 STALE_LOCK_AGE = 300.0
 LOCK_ATTEMPTS = 5
-PAYLOAD_FILES = ("SKILL.md", "references/examples.md")
+PAYLOAD_FILES = ("SKILL.md", "references/readme-guide.md", "references/agents-guide.md", "references/architecture-guide.md")
 CLIENTS = ("opencode", "claude", "cursor", "codex")
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -48,7 +55,7 @@ class PreflightError(Exception):
 class Entry:
     client: str
     skill: Path
-    command: object
+    command: Optional[Path]
     scope: str
 
 
@@ -111,18 +118,18 @@ def bundled_command_hash():
     return sha256_bytes(bundled_command_bytes())
 
 
-def command_has_sentinel(text):
+def command_has_sentinel(text, sentinel=COMMAND_SENTINEL):
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return False
     for index in range(1, len(lines)):
         if lines[index].strip() == "---":
-            return index + 1 < len(lines) and lines[index + 1].strip() == COMMAND_SENTINEL
+            return index + 1 < len(lines) and lines[index + 1].strip() == sentinel
     return False
 
 
-def load_manifest(root):
-    path = Path(root) / MANIFEST_NAME
+def load_manifest(root, manifest_name=MANIFEST_NAME):
+    path = Path(root) / manifest_name
     if not path.is_file():
         return None
     try:
@@ -136,10 +143,20 @@ def load_manifest(root):
     return data
 
 
+def legacy_root_for(entry):
+    return entry.skill.parent / LEGACY_ROOT_NAME
+
+
+def legacy_command_for(entry):
+    if entry.command is None:
+        return None
+    return entry.command.parent / LEGACY_COMMAND_NAME
+
+
 def platform_notice(os_name):
     if os_name == "nt":
         return (
-            "eng-doc-guard: Windows uses best-effort os.replace semantics for the root swap "
+            "docanchor: Windows uses best-effort os.replace semantics for the root swap "
             "and age-based stale-lock breaking only (process liveness is unavailable)."
         )
     return None
@@ -266,7 +283,7 @@ class Installer(object):
                 pid, timestamp = self._parse_lock(observed)
                 if not self._lock_is_stale(pid, timestamp):
                     raise LockError(
-                        "another eng-doc-guard install is running (lock: %s)" % self.lock_path
+                        "another docanchor install is running (lock: %s)" % self.lock_path
                     )
                 if not self._break_stale_lock(observed):
                     continue
@@ -313,35 +330,39 @@ class Installer(object):
                 continue
             seen.add(key)
             for child in sorted(parent.iterdir()):
-                if child.name.startswith(TMP_PREFIX):
+                if child.name.startswith(TMP_PREFIX) or child.name.startswith(LEGACY_TMP_PREFIX):
                     actions.append("remove staging dir %s" % child)
                     if apply:
                         self._cleanup_path(child)
-            root = parent / ROOT_NAME
-            bak = parent / BAK_NAME
-            if not lexists(root) and lexists(bak):
-                actions.append("restore %s -> %s" % (bak, root))
-                if apply:
-                    try:
-                        self._rename(str(bak), str(root))
-                    except OSError as exc:
-                        self.warn("warning: could not restore %s: %s" % (root, exc))
-            elif lexists(root) and lexists(bak):
-                actions.append("delete stale backup %s" % bak)
-                if apply:
-                    self._cleanup_path(bak)
+            self._recover_pair(parent, ROOT_NAME, BAK_NAME, actions, apply, "backup")
+            self._recover_pair(parent, LEGACY_ROOT_NAME, LEGACY_BAK_NAME, actions, apply, "legacy backup")
         command_parents = list(global_command_parents(self.home))
-        if self.project:
-            pass
         for parent in command_parents:
             if not parent.is_dir():
                 continue
             for child in sorted(parent.iterdir()):
-                if child.name.startswith(COMMAND_NAME + COMMAND_TMP_SUFFIX):
+                if child.name.startswith(COMMAND_NAME + COMMAND_TMP_SUFFIX) or child.name.startswith(
+                    LEGACY_COMMAND_NAME + COMMAND_TMP_SUFFIX
+                ):
                     actions.append("remove command leftover %s" % child)
                     if apply:
                         self._cleanup_path(child)
         return actions
+
+    def _recover_pair(self, parent, root_name, bak_name, actions, apply, label):
+        root = parent / root_name
+        bak = parent / bak_name
+        if not lexists(root) and lexists(bak):
+            actions.append("restore %s -> %s" % (bak, root))
+            if apply:
+                try:
+                    self._rename(str(bak), str(root))
+                except OSError as exc:
+                    self.warn("warning: could not restore %s: %s" % (root, exc))
+        elif lexists(root) and lexists(bak):
+            actions.append("delete stale %s %s" % (label, bak))
+            if apply:
+                self._cleanup_path(bak)
 
     # -- preflight -----------------------------------------------------
     def preflight(self, entries):
@@ -351,6 +372,7 @@ class Installer(object):
         for entry in entries:
             problems.extend(self._preflight_skill(entry, payload))
             problems.extend(self._preflight_command(entry, command_hash))
+            problems.extend(self._preflight_legacy(entry))
         return problems
 
     def _preflight_skill(self, entry, payload):
@@ -401,6 +423,60 @@ class Installer(object):
         if self.force:
             return []
         return ["%s: modified managed command file (use --force to overwrite)" % command]
+
+    def _legacy_manifest(self, entry):
+        root = legacy_root_for(entry)
+        if root.is_dir() and not os.path.islink(str(root)):
+            return load_manifest(root, LEGACY_MANIFEST_NAME)
+        return None
+
+    def _preflight_legacy(self, entry):
+        problems = []
+        root = legacy_root_for(entry)
+        if lexists(root):
+            if os.path.islink(str(root)):
+                problems.append(
+                    "%s: foreign symlink at legacy skill path; remove it manually" % root
+                )
+            elif not root.is_dir():
+                problems.append(
+                    "%s: foreign file at legacy skill path; remove it manually" % root
+                )
+            else:
+                manifest = load_manifest(root, LEGACY_MANIFEST_NAME)
+                if manifest is None:
+                    problems.append(
+                        "%s: unmanaged legacy directory (no %s); remove it manually"
+                        % (root, LEGACY_MANIFEST_NAME)
+                    )
+                else:
+                    modified = self._modified_files(root, manifest, LEGACY_MANIFEST_NAME)
+                    if modified and not self.force:
+                        problems.append(
+                            "%s: modified legacy managed files (use --force to remove and migrate): %s"
+                            % (root, ", ".join(modified))
+                        )
+        command = legacy_command_for(entry)
+        if command is None or not lexists(command):
+            return problems
+        if os.path.islink(str(command)):
+            self.say("docanchor: kept foreign legacy command symlink %s" % command)
+            return problems
+        if not command_has_sentinel(read_text(command), LEGACY_COMMAND_SENTINEL):
+            self.say("docanchor: kept foreign legacy command file %s" % command)
+            return problems
+        manifest = self._legacy_manifest(entry)
+        if manifest is None:
+            self.say(
+                "docanchor: kept orphan legacy command file %s (no legacy manifest)" % command
+            )
+            return problems
+        recorded = manifest.get("command_sha256") or ""
+        if not (recorded and sha256_file(command) == recorded) and not self.force:
+            problems.append(
+                "%s: modified managed legacy command file (use --force to overwrite)" % command
+            )
+        return problems
 
     # -- install -------------------------------------------------------
     def _copy_payload(self, staged):
@@ -481,18 +557,114 @@ class Installer(object):
 
     def _discover(self):
         entries = global_entries(self.home)
-        return [entries[name] for name in CLIENTS if load_manifest(entries[name].skill) is not None]
+        found = []
+        for name in CLIENTS:
+            entry = entries[name]
+            if load_manifest(entry.skill) is not None:
+                found.append(entry)
+            elif load_manifest(legacy_root_for(entry), LEGACY_MANIFEST_NAME) is not None:
+                found.append(entry)
+        return found
 
     def _overlap_notice(self):
         entries = global_entries(self.home)
-        installed = [name for name in CLIENTS if load_manifest(entries[name].skill) is not None]
+        installed = []
+        for name in CLIENTS:
+            entry = entries[name]
+            if load_manifest(entry.skill) is not None or load_manifest(
+                legacy_root_for(entry), LEGACY_MANIFEST_NAME
+            ) is not None:
+                installed.append(name)
         if len(installed) > 1:
-            self.say("eng-doc-guard is installed in %d global clients: %s." % (len(installed), ", ".join(installed)))
+            self.say("docanchor is installed in %d global clients: %s." % (len(installed), ", ".join(installed)))
             self.say("Lockstep upgrades keep every global copy identical; rerun with no arguments to refresh them.")
 
     def _plan(self, targets):
         for entry in targets:
-            self.say("eng-doc-guard: would install %s (%s)" % (entry.skill, entry.scope))
+            self.say("docanchor: would install %s (%s)" % (entry.skill, entry.scope))
+
+    def _plan_legacy(self, targets):
+        for entry in targets:
+            command = legacy_command_for(entry)
+            if command is not None and lexists(command) and not os.path.islink(str(command)):
+                manifest = self._legacy_manifest(entry)
+                if manifest is not None and command_has_sentinel(
+                    read_text(command), LEGACY_COMMAND_SENTINEL
+                ):
+                    recorded = manifest.get("command_sha256") or ""
+                    if self.force or (recorded and sha256_file(command) == recorded):
+                        self.say("docanchor: would remove legacy command %s" % command)
+            root = legacy_root_for(entry)
+            if lexists(root) and load_manifest(root, LEGACY_MANIFEST_NAME) is not None:
+                self.say("docanchor: would remove legacy skill root %s" % root)
+
+    def _legacy_command_is_ours(self, entry):
+        command = legacy_command_for(entry)
+        if command is None or not lexists(command) or os.path.islink(str(command)):
+            return False
+        if not command_has_sentinel(read_text(command), LEGACY_COMMAND_SENTINEL):
+            return False
+        manifest = self._legacy_manifest(entry)
+        recorded = (manifest or {}).get("command_sha256") or ""
+        return bool(recorded and sha256_file(command) == recorded)
+
+    def _migrate_legacy(self, targets, apply):
+        failed = False
+        for entry in targets:
+            command_failed = self._remove_legacy_command(entry, apply)
+            if command_failed:
+                failed = True
+                continue
+            if self._remove_legacy_root(entry, apply):
+                failed = True
+        return failed
+
+    def _remove_legacy_command(self, entry, apply):
+        command = legacy_command_for(entry)
+        if command is None or not lexists(command) or os.path.islink(str(command)):
+            return False
+        if not command_has_sentinel(read_text(command), LEGACY_COMMAND_SENTINEL):
+            return False
+        manifest = self._legacy_manifest(entry)
+        if manifest is None:
+            return False
+        recorded = manifest.get("command_sha256") or ""
+        if not (recorded and sha256_file(command) == recorded) and not self.force:
+            return False
+        if not apply:
+            self.say("docanchor: would remove legacy command %s" % command)
+            return False
+        try:
+            self._unlink(str(command))
+        except OSError as exc:
+            self.warn("error: could not remove legacy command %s: %s" % (command, exc))
+            return True
+        self.say("docanchor: removed legacy command %s" % command)
+        return False
+
+    def _remove_legacy_root(self, entry, apply):
+        root = legacy_root_for(entry)
+        if not lexists(root) or os.path.islink(str(root)) or not root.is_dir():
+            return False
+        manifest = load_manifest(root, LEGACY_MANIFEST_NAME)
+        if manifest is None:
+            return False
+        if not apply:
+            self.say("docanchor: would remove legacy skill root %s" % root)
+            return False
+        staging = root.parent / (LEGACY_TMP_PREFIX + str(self._pid))
+        try:
+            self._rename(str(root), str(staging))
+        except OSError as exc:
+            self.warn("error: could not move aside legacy skill root %s: %s" % (root, exc))
+            return True
+        try:
+            self._rmtree(str(staging))
+        except OSError as exc:
+            self.warn("error: could not remove legacy skill root %s: %s" % (staging, exc))
+            return True
+        self.say("docanchor: removed legacy skill root %s" % root)
+        return False
 
     def install(self, entries=None, lockstep=False):
         notice = platform_notice(self.os_name)
@@ -500,7 +672,7 @@ class Installer(object):
             self.say(notice)
         if self.dry_run:
             for action in self.recover(apply=False):
-                self.say("eng-doc-guard: would %s" % action)
+                self.say("docanchor: would %s" % action)
             targets = self._discover() if lockstep else list(entries or [])
             if not targets:
                 self._print_usage()
@@ -511,6 +683,7 @@ class Installer(object):
                     self.warn("error: %s" % problem)
                 return 1
             self._plan(targets)
+            self._plan_legacy(targets)
             return 0
         try:
             self.acquire_lock()
@@ -534,6 +707,8 @@ class Installer(object):
                 except InstallError as exc:
                     self.warn("error: %s" % exc)
                     return 1
+            if self._migrate_legacy(targets, apply=True):
+                return 1
             self._overlap_notice()
             return 0
         finally:
@@ -546,7 +721,7 @@ class Installer(object):
             entries.append(project_entry(self.cwd))
         return entries
 
-    def _modified_files(self, root, manifest):
+    def _modified_files(self, root, manifest, manifest_name=MANIFEST_NAME):
         tracked = manifest.get("files_sha256", {})
         modified = []
         for rel, expected in tracked.items():
@@ -556,7 +731,7 @@ class Installer(object):
         for path in root.rglob("*"):
             if path.is_file() and not path.is_symlink():
                 rel = path.relative_to(root).as_posix()
-                if rel != MANIFEST_NAME and rel not in tracked:
+                if rel != manifest_name and rel not in tracked:
                     modified.append(rel)
         return sorted(set(modified))
 
@@ -565,10 +740,10 @@ class Installer(object):
         if command is None or not lexists(command):
             return False, False
         if os.path.islink(str(command)):
-            self.say("eng-doc-guard: kept foreign command symlink %s" % command)
+            self.say("docanchor: kept foreign command symlink %s" % command)
             return True, False
         if not command_has_sentinel(read_text(command)):
-            self.say("eng-doc-guard: kept foreign command file %s" % command)
+            self.say("docanchor: kept foreign command file %s" % command)
             return True, False
         actual = sha256_file(command)
         root = entry.skill
@@ -578,13 +753,13 @@ class Installer(object):
         recorded = (manifest or {}).get("command_sha256") or ""
         ours = actual == bundled_command_hash() or bool(recorded and actual == recorded)
         if not ours:
-            self.say("eng-doc-guard: kept user-modified command file %s" % command)
+            self.say("docanchor: kept user-modified command file %s" % command)
             return True, False
         if manifest is not None:
             stored = manifest.get("command_path") or ""
             if stored and stored != str(command):
                 self.say(
-                    "eng-doc-guard: warning: manifest command_path %s does not match %s; "
+                    "docanchor: warning: manifest command_path %s does not match %s; "
                     "deleting only the matrix path" % (stored, command)
                 )
         if apply:
@@ -594,29 +769,29 @@ class Installer(object):
                 self.failures.append(str(command))
                 self.warn("error: could not remove %s: %s" % (command, exc))
                 return True, False
-            self.say("eng-doc-guard: removed command %s" % command)
+            self.say("docanchor: removed command %s" % command)
         else:
-            self.say("eng-doc-guard: would remove command %s" % command)
+            self.say("docanchor: would remove command %s" % command)
         return True, True
 
     def _uninstall_root(self, entry, apply):
         root = entry.skill
         if os.path.islink(str(root)):
-            self.say("eng-doc-guard: kept foreign symlink %s" % root)
+            self.say("docanchor: kept foreign symlink %s" % root)
             return False, False
         if not lexists(root):
             return False, False
         if not root.is_dir():
-            self.say("eng-doc-guard: kept foreign file %s" % root)
+            self.say("docanchor: kept foreign file %s" % root)
             return True, False
         manifest = load_manifest(root)
         if manifest is None:
-            self.say("eng-doc-guard: kept unmanaged directory %s" % root)
+            self.say("docanchor: kept unmanaged directory %s" % root)
             return True, False
         modified = self._modified_files(root, manifest)
         if modified:
             self.say(
-                "eng-doc-guard: warning: removing marker-owned root %s with modified files: %s"
+                "docanchor: warning: removing marker-owned root %s with modified files: %s"
                 % (root, ", ".join(modified))
             )
         if apply:
@@ -626,10 +801,67 @@ class Installer(object):
                 self.failures.append(str(root))
                 self.warn("error: could not remove %s: %s" % (root, exc))
                 return True, False
-            self.say("eng-doc-guard: removed skill root %s" % root)
+            self.say("docanchor: removed skill root %s" % root)
         else:
-            self.say("eng-doc-guard: would remove skill root %s" % root)
+            self.say("docanchor: would remove skill root %s" % root)
         return True, True
+
+    def _uninstall_legacy_command(self, entry, apply):
+        command = legacy_command_for(entry)
+        if command is None or not lexists(command):
+            return False, False, False
+        if os.path.islink(str(command)):
+            self.say("docanchor: kept foreign legacy command symlink %s" % command)
+            return True, False, False
+        if not command_has_sentinel(read_text(command), LEGACY_COMMAND_SENTINEL):
+            self.say("docanchor: kept foreign legacy command file %s" % command)
+            return True, False, False
+        if not self._legacy_command_is_ours(entry):
+            self.say("docanchor: kept user-modified or orphan legacy command file %s" % command)
+            return True, False, False
+        if not apply:
+            self.say("docanchor: would remove legacy command %s" % command)
+            return True, True, False
+        try:
+            self._unlink(str(command))
+        except OSError as exc:
+            self.failures.append(str(command))
+            self.warn("error: could not remove legacy command %s: %s" % (command, exc))
+            return True, False, True
+        self.say("docanchor: removed legacy command %s" % command)
+        return True, True, False
+
+    def _uninstall_legacy_root(self, entry, apply):
+        root = legacy_root_for(entry)
+        if os.path.islink(str(root)):
+            self.say("docanchor: kept foreign symlink %s" % root)
+            return False, False, False
+        if not lexists(root):
+            return False, False, False
+        if not root.is_dir():
+            self.say("docanchor: kept foreign file %s" % root)
+            return True, False, False
+        manifest = load_manifest(root, LEGACY_MANIFEST_NAME)
+        if manifest is None:
+            self.say("docanchor: kept unmanaged legacy directory %s" % root)
+            return True, False, False
+        modified = self._modified_files(root, manifest, LEGACY_MANIFEST_NAME)
+        if modified:
+            self.say(
+                "docanchor: warning: removing legacy marker-owned root %s with modified files: %s"
+                % (root, ", ".join(modified))
+            )
+        if not apply:
+            self.say("docanchor: would remove legacy skill root %s" % root)
+            return True, True, False
+        try:
+            self._rmtree(str(root))
+        except OSError as exc:
+            self.failures.append(str(root))
+            self.warn("error: could not remove legacy skill root %s: %s" % (root, exc))
+            return True, False, True
+        self.say("docanchor: removed legacy skill root %s" % root)
+        return True, True, False
 
     def uninstall(self):
         notice = platform_notice(self.os_name)
@@ -639,10 +871,10 @@ class Installer(object):
         self.failures = []
         if self.dry_run:
             for action in self.recover(apply=False):
-                self.say("eng-doc-guard: would %s" % action)
+                self.say("docanchor: would %s" % action)
             found, removed = self._do_uninstall(entries, apply=False)
             if not found and not removed:
-                self.say("eng-doc-guard: nothing installed")
+                self.say("docanchor: nothing installed")
             return 0
         try:
             self.acquire_lock()
@@ -653,7 +885,7 @@ class Installer(object):
             self.recover(apply=True)
             found, removed = self._do_uninstall(entries, apply=True)
             if not found and not removed:
-                self.say("eng-doc-guard: nothing installed")
+                self.say("docanchor: nothing installed")
             if self.failures:
                 self.warn(
                     "error: %d removal(s) failed: %s"
@@ -674,10 +906,18 @@ class Installer(object):
             entry_found, entry_removed = self._uninstall_root(entry, apply)
             found = found or entry_found
             removed = removed or entry_removed
+            entry_found, entry_removed, legacy_failed = self._uninstall_legacy_command(entry, apply)
+            found = found or entry_found
+            removed = removed or entry_removed
+            if legacy_failed:
+                continue
+            entry_found, entry_removed, legacy_failed = self._uninstall_legacy_root(entry, apply)
+            found = found or entry_found
+            removed = removed or entry_removed
         return found, removed
 
     def _print_usage(self):
-        self.say("eng-doc-guard: no managed installation found.")
+        self.say("docanchor: no managed installation found.")
         self.say("Install or upgrade one client explicitly:")
         self.say("  python3 scripts/install.py --client opencode|claude|cursor|codex|all")
         self.say("Add --dry-run to preview, --force to override local edits, --project for a project-local codex install.")
@@ -686,7 +926,7 @@ class Installer(object):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="install.py",
-        description="Install or uninstall the eng-doc-guard skill across agent clients.",
+        description="Install or uninstall the docanchor skill across agent clients.",
     )
     parser.add_argument("--client", choices=list(CLIENTS) + ["all"])
     parser.add_argument("--dry-run", action="store_true")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the eng-doc-guard cross-client installer.
+"""Tests for the docanchor cross-client installer.
 
 Run with: python3 tests/test_install.py -v
 """
@@ -24,7 +24,7 @@ REPO = TESTS_DIR.parent
 SCRIPTS = REPO / "scripts"
 INSTALL_PY = SCRIPTS / "install.py"
 INSTALL_SH = SCRIPTS / "install.sh"
-TEMPLATE = SCRIPTS / "templates" / "eng-doc-guard.md"
+TEMPLATE = SCRIPTS / "templates" / "docanchor.md"
 sys.path.insert(0, str(SCRIPTS))
 
 try:
@@ -32,11 +32,17 @@ try:
 except Exception:  # pragma: no cover - red phase before implementation
     installer_mod = None
 
-ROOT_NAME = "eng-doc-guard"
-COMMAND_NAME = "eng-doc-guard.md"
-MANIFEST_NAME = ".managed-by-eng-doc-guard.json"
-SENTINEL = "<!-- eng-doc-guard:command-managed -->"
-PAYLOAD_FILES = ("SKILL.md", "references/examples.md")
+ROOT_NAME = "docanchor"
+COMMAND_NAME = "docanchor.md"
+MANIFEST_NAME = ".managed-by-docanchor.json"
+SENTINEL = "<!-- docanchor:command-managed -->"
+LEGACY_ROOT_NAME = "eng-doc-guard"
+LEGACY_COMMAND_NAME = "eng-doc-guard.md"
+LEGACY_MANIFEST_NAME = ".managed-by-eng-doc-guard.json"
+LEGACY_SENTINEL = "<!-- eng-doc-guard:command-managed -->"
+LEGACY_BAK_NAME = ".eng-doc-guard.bak"
+LEGACY_TMP_PREFIX = ".eng-doc-guard.tmp."
+PAYLOAD_FILES = ("SKILL.md", "references/readme-guide.md", "references/agents-guide.md", "references/architecture-guide.md")
 
 TMP_ROOT = Path(os.environ.get("TMPDIR", "/tmp")) / "opencode"
 
@@ -146,7 +152,7 @@ class InstallerTestCase(unittest.TestCase):
         self.env = os.environ.copy()
         self.env["HOME"] = str(self.home)
         self.env["USERPROFILE"] = str(self.home)
-        self.env.pop("ENG_DOC_GUARD_SRC_DIR", None)
+        self.env.pop("DOCANCHOR_SRC_DIR", None)
 
     def tearDown(self):
         shutil.rmtree(str(self._tmpdir), ignore_errors=True)
@@ -189,8 +195,16 @@ class InstallerTestCase(unittest.TestCase):
         return self.skill_path(client).parent
 
     def assert_no_swap_artifacts(self, parent):
-        leftovers = [p.name for p in Path(parent).iterdir() if ".eng-doc-guard." in p.name]
+        leftovers = [p.name for p in Path(parent).iterdir() if ".docanchor." in p.name]
         self.assertEqual(leftovers, [])
+
+    def legacy_skill_path(self, client):
+        return self.skill_path(client).parent / LEGACY_ROOT_NAME
+
+    def legacy_command_path(self, client):
+        if client not in ("opencode", "claude"):
+            return None
+        return self.command_path(client).parent / LEGACY_COMMAND_NAME
 
 
 class FreshInstallTests(InstallerTestCase):
@@ -199,7 +213,8 @@ class FreshInstallTests(InstallerTestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         root = self.skill_path("opencode")
         self.assertTrue((root / "SKILL.md").is_file())
-        self.assertTrue((root / "references" / "examples.md").is_file())
+        for guide in ("readme-guide.md", "agents-guide.md", "architecture-guide.md"):
+            self.assertTrue((root / "references" / guide).is_file(), guide)
         self.assertFalse((root / "acceptance-fixtures.md").exists())
         self.assertEqual((root / "SKILL.md").read_bytes(), (REPO / "SKILL.md").read_bytes())
         manifest = load_manifest(root)
@@ -224,7 +239,7 @@ class FreshInstallTests(InstallerTestCase):
         self.assertEqual(self.install_client("claude").returncode, 0)
         root = self.skill_path("claude")
         manifest = load_manifest(root)
-        self.assertEqual(manifest["version"], "1.3.1")
+        self.assertEqual(manifest["version"], "2.0.0")
         self.assertEqual(set(manifest["files_sha256"]), set(PAYLOAD_FILES))
         for rel, expected in bundled_payload_hashes().items():
             self.assertEqual(manifest["files_sha256"][rel], expected)
@@ -379,7 +394,7 @@ class RecoveryTests(InstallerTestCase):
 
     def test_recovery_restores_bak_when_root_missing(self):
         skills = self.skills_parent("opencode")
-        bak = skills / ".eng-doc-guard.bak"
+        bak = skills / ".docanchor.bak"
         bak.mkdir(parents=True)
         (bak / "proof.txt").write_text("restored", encoding="utf-8")
         actions = self.make_installer().recover(apply=True)
@@ -392,7 +407,7 @@ class RecoveryTests(InstallerTestCase):
         root = self.skill_path("opencode")
         root.mkdir(parents=True)
         (root / "keep.txt").write_text("keep", encoding="utf-8")
-        bak = self.skills_parent("opencode") / ".eng-doc-guard.bak"
+        bak = self.skills_parent("opencode") / ".docanchor.bak"
         bak.mkdir()
         self.make_installer().recover(apply=True)
         self.assertTrue((root / "keep.txt").is_file())
@@ -400,7 +415,7 @@ class RecoveryTests(InstallerTestCase):
 
     def test_recovery_removes_staging_tmp_dir(self):
         parent = self.skills_parent("opencode")
-        tmp = parent / ".eng-doc-guard.tmp.999"
+        tmp = parent / ".docanchor.tmp.999"
         tmp.mkdir(parents=True)
         (tmp / "half.txt").write_text("x", encoding="utf-8")
         self.make_installer().recover(apply=True)
@@ -417,7 +432,7 @@ class RecoveryTests(InstallerTestCase):
 
 class LockTests(InstallerTestCase):
     def lock_path(self):
-        return self.home / ".eng-doc-guard-install.lock"
+        return self.home / ".docanchor-install.lock"
 
     def test_lock_held_exit_4_other_lock_survives(self):
         content = "%d %.6f\n" % (os.getpid(), time.time())
@@ -433,7 +448,7 @@ class LockTests(InstallerTestCase):
         proc = self.install_client("opencode")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse(self.lock_path().exists())
-        self.assertEqual([p for p in self.home.iterdir() if p.name.startswith(".eng-doc-guard-install.lock.stale")], [])
+        self.assertEqual([p for p in self.home.iterdir() if p.name.startswith(".docanchor-install.lock.stale")], [])
 
     def test_stale_lock_aged_live_pid_is_broken(self):
         self.lock_path().write_text("%d %.6f\n" % (os.getpid(), time.time() - 1000), encoding="utf-8")
@@ -444,9 +459,9 @@ class LockTests(InstallerTestCase):
     def test_lock_acquired_before_recovery(self):
         self.lock_path().write_text("%d %.6f\n" % (os.getpid(), time.time()), encoding="utf-8")
         parent = self.skills_parent("opencode")
-        bak = parent / ".eng-doc-guard.bak"
+        bak = parent / ".docanchor.bak"
         bak.mkdir(parents=True)
-        tmp = parent / ".eng-doc-guard.tmp.999"
+        tmp = parent / ".docanchor.tmp.999"
         tmp.mkdir()
         proc = self.install_client("opencode")
         self.assertEqual(proc.returncode, 4, proc.stderr)
@@ -521,7 +536,7 @@ class AtomicityTests(InstallerTestCase):
         root = self.skill_path("opencode")
         (root / "SKILL.md").write_text("OLD", encoding="utf-8")
         inst = self.make_installer(force=True)
-        bak = self.skills_parent("opencode") / ".eng-doc-guard.bak"
+        bak = self.skills_parent("opencode") / ".docanchor.bak"
         real_rename = os.rename
 
         def failing_rename(src, dst):
@@ -540,7 +555,7 @@ class AtomicityTests(InstallerTestCase):
         (root / "SKILL.md").write_text("OLD", encoding="utf-8")
         inst = self.make_installer(force=True)
         real_rename = os.rename
-        tmp_marker = ".eng-doc-guard.tmp."
+        tmp_marker = ".docanchor.tmp."
 
         def failing_rename(src, dst):
             if os.path.basename(str(src)).startswith(tmp_marker):
@@ -550,7 +565,7 @@ class AtomicityTests(InstallerTestCase):
         inst._rename = failing_rename
         self.assertEqual(inst.install([self.entry()]), 1)
         self.assertEqual((root / "SKILL.md").read_text(encoding="utf-8"), "OLD")
-        self.assertFalse((self.skills_parent("opencode") / ".eng-doc-guard.bak").exists())
+        self.assertFalse((self.skills_parent("opencode") / ".docanchor.bak").exists())
         self.assert_no_swap_artifacts(self.skills_parent("opencode"))
 
 
@@ -651,13 +666,13 @@ class UninstallTests(InstallerTestCase):
     def test_uninstall_cleans_leftover_bak_and_tmp_then_removes(self):
         self.assertEqual(self.install_client("opencode").returncode, 0)
         parent = self.skills_parent("opencode")
-        os.rename(str(self.skill_path("opencode")), str(parent / ".eng-doc-guard.bak"))
-        tmp = parent / ".eng-doc-guard.tmp.999"
+        os.rename(str(self.skill_path("opencode")), str(parent / ".docanchor.bak"))
+        tmp = parent / ".docanchor.tmp.999"
         tmp.mkdir()
         proc = self.run_installer(["--uninstall"])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse(self.skill_path("opencode").exists())
-        self.assertFalse((parent / ".eng-doc-guard.bak").exists())
+        self.assertFalse((parent / ".docanchor.bak").exists())
         self.assertFalse(tmp.exists())
 
     def make_installer(self):
@@ -706,18 +721,18 @@ class DryRunTests(InstallerTestCase):
         proc = self.install_client("opencode", "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(snapshot(self.home), before)
-        self.assertFalse((self.home / ".eng-doc-guard-install.lock").exists())
+        self.assertFalse((self.home / ".docanchor-install.lock").exists())
 
     def test_dry_run_with_leftovers_reports_and_writes_nothing(self):
         parent = self.skills_parent("opencode")
-        tmp = parent / ".eng-doc-guard.tmp.999"
+        tmp = parent / ".docanchor.tmp.999"
         tmp.mkdir(parents=True)
         before = snapshot(self.home)
         proc = self.install_client("opencode", "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(snapshot(self.home), before)
         self.assertIn("would", (proc.stdout + proc.stderr).lower())
-        self.assertFalse((self.home / ".eng-doc-guard-install.lock").exists())
+        self.assertFalse((self.home / ".docanchor-install.lock").exists())
 
 
 class ProjectTests(InstallerTestCase):
@@ -752,7 +767,7 @@ class ShellTests(InstallerTestCase):
     def test_install_sh_local_src_dry_run_passthrough(self):
         self.assertTrue(INSTALL_SH.is_file(), "scripts/install.sh is missing")
         env = self.env.copy()
-        env["ENG_DOC_GUARD_SRC_DIR"] = str(REPO)
+        env["DOCANCHOR_SRC_DIR"] = str(REPO)
         before = snapshot(self.home)
         proc = subprocess.run(
             [self.bash(), str(INSTALL_SH), "--client", "opencode", "--dry-run"],
@@ -767,7 +782,7 @@ class ShellTests(InstallerTestCase):
         empty = self._tmpdir / "empty-path"
         empty.mkdir()
         env = self.env.copy()
-        env["ENG_DOC_GUARD_SRC_DIR"] = str(REPO)
+        env["DOCANCHOR_SRC_DIR"] = str(REPO)
         env["PATH"] = str(empty)
         proc = subprocess.run(
             [self.bash(), str(INSTALL_SH), "--client", "opencode", "--dry-run"],
@@ -788,7 +803,7 @@ class ShellTests(InstallerTestCase):
         )
         shim.chmod(0o755)
         env = self.env.copy()
-        env["ENG_DOC_GUARD_SRC_DIR"] = str(REPO)
+        env["DOCANCHOR_SRC_DIR"] = str(REPO)
         env["PATH"] = str(shim_dir) + os.pathsep + "/usr/bin:/bin"
         proc = subprocess.run(
             [self.bash(), str(INSTALL_SH), "--client", "opencode", "--dry-run"],
@@ -814,9 +829,9 @@ class ShellTests(InstallerTestCase):
         subprocess.run([git, "-C", str(fixture), "add", "-A"], check=True)
         subprocess.run([git, "-C", str(fixture)] + quote + ["commit", "-q", "-m", "fixture"], check=True)
         env = self.env.copy()
-        env.pop("ENG_DOC_GUARD_SRC_DIR", None)
-        env["ENG_DOC_GUARD_REMOTE"] = str(fixture)
-        env["ENG_DOC_GUARD_REF"] = "main"
+        env.pop("DOCANCHOR_SRC_DIR", None)
+        env["DOCANCHOR_REMOTE"] = str(fixture)
+        env["DOCANCHOR_REF"] = "main"
         proc = subprocess.run(
             [self.bash(), str(INSTALL_SH), "--client", "opencode"],
             cwd=str(self.cwd), env=env,
@@ -829,10 +844,382 @@ class ShellTests(InstallerTestCase):
         self.assertTrue(INSTALL_SH.is_file())
         text = INSTALL_SH.read_text(encoding="utf-8")
         self.assertIn(
-            'ENG_DOC_GUARD_REMOTE="${ENG_DOC_GUARD_REMOTE:-https://github.com/Arrowyi/eng-doc-guard.git}"',
+            'DOCANCHOR_REMOTE="${DOCANCHOR_REMOTE:-https://github.com/Arrowyi/docanchor.git}"',
             text,
         )
         self.assertNotIn("__SET_BEFORE_PUBLISH__", text)
+
+
+class MigrationTests(InstallerTestCase):
+    def make_installer(self, **kwargs):
+        mod = self.require_installer()
+        out, err = io.StringIO(), io.StringIO()
+        return mod.Installer(home=self.home, cwd=self.cwd, out=out, err=err, **kwargs)
+
+    def entry(self, client="opencode"):
+        mod = self.require_installer()
+        return mod.global_entries(self.home)[client]
+
+    def seed_legacy(self, root, command=None, files=None):
+        root = Path(root)
+        root.mkdir(parents=True, exist_ok=True)
+        files = dict(files or {
+            "SKILL.md": "legacy skill\n",
+            "references/examples.md": "legacy examples\n",
+        })
+        hashes = {}
+        for rel, text in files.items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+            hashes[rel] = sha256_bytes(text.encode("utf-8"))
+        manifest = {
+            "managed": True,
+            "version": "1.3.1",
+            "files_sha256": hashes,
+            "command_path": str(command) if command is not None else "",
+            "command_sha256": "",
+        }
+        if command is not None:
+            command = Path(command)
+            command.parent.mkdir(parents=True, exist_ok=True)
+            body = "---\ndescription: legacy\n---\n%s\nlegacy body\n" % LEGACY_SENTINEL
+            command.write_text(body, encoding="utf-8")
+            manifest["command_sha256"] = sha256_bytes(body.encode("utf-8"))
+        (root / LEGACY_MANIFEST_NAME).write_text(json.dumps(manifest), encoding="utf-8")
+        return manifest
+
+    def seed_legacy_client(self, client="opencode", with_command=True):
+        command = self.legacy_command_path(client) if with_command else None
+        return self.seed_legacy(self.legacy_skill_path(client), command)
+
+    def test_install_migrates_legacy_managed_root_and_command(self):
+        self.seed_legacy_client("opencode")
+        proc = self.install_client("opencode")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        root = self.skill_path("opencode")
+        self.assertEqual((root / "SKILL.md").read_bytes(), (REPO / "SKILL.md").read_bytes())
+        self.assertEqual(load_manifest(root)["version"], "2.0.0")
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+        self.assertFalse(self.legacy_command_path("opencode").exists())
+
+    def test_no_arg_lockstep_discovers_and_migrates_legacy_roots(self):
+        self.seed_legacy_client("opencode")
+        self.seed_legacy_client("claude")
+        proc = self.run_installer([])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for client in ("opencode", "claude"):
+            self.assertTrue((self.skill_path(client) / "SKILL.md").is_file(), client)
+            self.assertIsNotNone(load_manifest(self.skill_path(client)), client)
+            self.assertFalse(self.legacy_skill_path(client).exists(), client)
+            self.assertFalse(self.legacy_command_path(client).exists(), client)
+
+    def test_install_aborts_on_unmanaged_legacy_root_even_with_force_zero_writes(self):
+        root = self.legacy_skill_path("opencode")
+        root.mkdir(parents=True)
+        (root / "foreign.txt").write_text("mine", encoding="utf-8")
+        before = snapshot(self.home)
+        for extra in ([], ["--force"]):
+            proc = self.install_client("opencode", *extra)
+            self.assertEqual(proc.returncode, 1, extra)
+            self.assertEqual(snapshot(self.home), before, extra)
+            self.assertFalse(self.skill_path("opencode").exists(), extra)
+        self.assertEqual((root / "foreign.txt").read_text(encoding="utf-8"), "mine")
+
+    def test_install_aborts_on_legacy_root_symlink(self):
+        target = self._tmpdir / "legacy-target"
+        target.mkdir()
+        (target / "foreign.txt").write_text("mine", encoding="utf-8")
+        root = self.legacy_skill_path("opencode")
+        root.parent.mkdir(parents=True)
+        os.symlink(str(target), str(root))
+        proc = self.install_client("opencode", "--force")
+        self.assertEqual(proc.returncode, 1)
+        self.assertTrue(root.is_symlink())
+        self.assertEqual((target / "foreign.txt").read_text(encoding="utf-8"), "mine")
+        self.assertFalse(self.skill_path("opencode").exists())
+
+    def test_install_aborts_on_legacy_root_foreign_file(self):
+        root = self.legacy_skill_path("opencode")
+        root.parent.mkdir(parents=True)
+        root.write_text("foreign", encoding="utf-8")
+        proc = self.install_client("opencode", "--force")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(root.read_text(encoding="utf-8"), "foreign")
+        self.assertFalse(self.skill_path("opencode").exists())
+
+    def test_install_aborts_on_modified_legacy_root_without_force(self):
+        self.seed_legacy_client("opencode")
+        target = self.legacy_skill_path("opencode") / "SKILL.md"
+        target.write_text("legacy skill\nlocal edit\n", encoding="utf-8")
+        before = snapshot(self.home)
+        proc = self.install_client("opencode")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(snapshot(self.home), before)
+        self.assertFalse(self.skill_path("opencode").exists())
+
+    def test_force_migrates_modified_legacy_root(self):
+        self.seed_legacy_client("opencode")
+        target = self.legacy_skill_path("opencode") / "SKILL.md"
+        target.write_text("legacy skill\nlocal edit\n", encoding="utf-8")
+        proc = self.install_client("opencode", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+        self.assertFalse(self.legacy_command_path("opencode").exists())
+        self.assertEqual(load_manifest(self.skill_path("opencode"))["version"], "2.0.0")
+
+    def test_install_aborts_on_modified_legacy_command_without_force(self):
+        self.seed_legacy_client("opencode")
+        command = self.legacy_command_path("opencode")
+        command.write_text(command.read_text(encoding="utf-8") + "local edit\n", encoding="utf-8")
+        before = snapshot(self.home)
+        proc = self.install_client("opencode")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(snapshot(self.home), before)
+        self.assertTrue(self.legacy_skill_path("opencode").exists())
+        self.assertFalse(self.skill_path("opencode").exists())
+
+    def test_force_removes_modified_legacy_command(self):
+        self.seed_legacy_client("opencode")
+        command = self.legacy_command_path("opencode")
+        command.write_text(command.read_text(encoding="utf-8") + "local edit\n", encoding="utf-8")
+        proc = self.install_client("opencode", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(command.exists())
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+        self.assertTrue(self.skill_path("opencode").is_dir())
+
+    def test_install_keeps_foreign_legacy_command_without_sentinel(self):
+        self.seed_legacy_client("opencode")
+        command = self.legacy_command_path("opencode")
+        foreign = "---\ndescription: foreign\n---\nnot ours\n"
+        command.write_text(foreign, encoding="utf-8")
+        proc = self.install_client("opencode", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(command.read_text(encoding="utf-8"), foreign)
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+        self.assertTrue(self.skill_path("opencode").is_dir())
+        self.assertIn("foreign", proc.stdout + proc.stderr)
+
+    def test_install_keeps_orphan_legacy_command_even_with_force(self):
+        command = self.legacy_command_path("opencode")
+        command.parent.mkdir(parents=True)
+        body = "---\ndescription: orphan\n---\n%s\nforeign\n" % LEGACY_SENTINEL
+        command.write_text(body, encoding="utf-8")
+        proc = self.install_client("opencode", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(command.read_text(encoding="utf-8"), body)
+        self.assertTrue(self.skill_path("opencode").is_dir())
+        self.assertIn("orphan", proc.stdout + proc.stderr)
+
+    def test_install_keeps_legacy_command_symlink(self):
+        target = self._tmpdir / "legacy-command-target"
+        target.write_text("foreign command\n", encoding="utf-8")
+        command = self.legacy_command_path("opencode")
+        command.parent.mkdir(parents=True)
+        os.symlink(str(target), str(command))
+        proc = self.install_client("opencode", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(command.is_symlink())
+        self.assertEqual(target.read_text(encoding="utf-8"), "foreign command\n")
+        self.assertTrue(self.skill_path("opencode").is_dir())
+
+    def test_uninstall_keeps_legacy_command_symlink(self):
+        target = self._tmpdir / "legacy-command-target"
+        target.write_text("foreign command\n", encoding="utf-8")
+        command = self.legacy_command_path("opencode")
+        command.parent.mkdir(parents=True)
+        os.symlink(str(target), str(command))
+        proc = self.run_installer(["--uninstall"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(command.is_symlink())
+        self.assertEqual(target.read_text(encoding="utf-8"), "foreign command\n")
+
+    def test_failed_new_install_leaves_legacy_untouched(self):
+        self.seed_legacy_client("opencode")
+        inst = self.make_installer(force=True)
+
+        def broken_copy(src, dst):
+            raise OSError("simulated staging failure")
+
+        inst._copy = broken_copy
+        self.assertEqual(inst.install([self.entry()]), 1)
+        legacy_root = self.legacy_skill_path("opencode")
+        self.assertEqual((legacy_root / "SKILL.md").read_text(encoding="utf-8"), "legacy skill\n")
+        self.assertTrue((legacy_root / LEGACY_MANIFEST_NAME).is_file())
+        self.assertTrue(self.legacy_command_path("opencode").is_file())
+        self.assertFalse(self.skill_path("opencode").exists())
+
+    def test_dry_run_over_legacy_reports_and_writes_nothing(self):
+        self.seed_legacy_client("opencode")
+        before = snapshot(self.home)
+        proc = self.install_client("opencode", "--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(snapshot(self.home), before)
+        output = (proc.stdout + proc.stderr).lower()
+        self.assertIn("would", output)
+        self.assertIn("legacy", output)
+        self.assertFalse((self.home / ".docanchor-install.lock").exists())
+
+    def test_project_mode_migrates_legacy_project_root(self):
+        legacy_root = self.cwd / ".agents" / "skills" / LEGACY_ROOT_NAME
+        self.seed_legacy(legacy_root, None)
+        proc = self.run_installer(["--client", "codex", "--project"], cwd=self.cwd)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        project_root = self.cwd / ".agents" / "skills" / ROOT_NAME
+        self.assertTrue(project_root.is_dir())
+        self.assertIsNotNone(load_manifest(project_root))
+        self.assertFalse(legacy_root.exists())
+        self.assertFalse(self.skill_path("codex").exists())
+
+    def test_legacy_removal_failure_paths_converge(self):
+        self.seed_legacy_client("opencode")
+        inst = self.make_installer()
+
+        def broken_unlink(path):
+            raise OSError("simulated legacy command unlink failure")
+
+        inst._unlink = broken_unlink
+        self.assertEqual(inst.install([self.entry()]), 1)
+        self.assertTrue(self.legacy_command_path("opencode").is_file())
+        self.assertTrue((self.legacy_skill_path("opencode") / LEGACY_MANIFEST_NAME).is_file())
+        inst._unlink = os.unlink
+        self.assertEqual(inst.install([self.entry()]), 0)
+        self.assertFalse(self.legacy_command_path("opencode").exists())
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+
+        shutil.rmtree(str(self.legacy_skill_path("opencode")), ignore_errors=True)
+        self.seed_legacy_client("opencode")
+        inst = self.make_installer()
+
+        def broken_rmtree(path):
+            raise OSError("simulated legacy root rmtree failure")
+
+        inst._rmtree = broken_rmtree
+        self.assertEqual(inst.install([self.entry()]), 1)
+        self.assertFalse(self.legacy_command_path("opencode").exists())
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+        staging = [
+            p for p in self.skills_parent("opencode").iterdir()
+            if p.name.startswith(LEGACY_TMP_PREFIX)
+        ]
+        self.assertEqual(len(staging), 1)
+        inst._rmtree = shutil.rmtree
+        inst.recover(apply=True)
+        self.assertFalse(staging[0].exists())
+        self.assertEqual(inst.install([self.entry()]), 0)
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+        self.assertTrue(self.skill_path("opencode").is_dir())
+
+    def test_uninstall_removes_legacy_managed_root_and_command(self):
+        self.seed_legacy_client("opencode")
+        proc = self.run_installer(["--uninstall"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+        self.assertFalse(self.legacy_command_path("opencode").exists())
+
+    def test_uninstall_keeps_unmanaged_legacy_root(self):
+        unmanaged = self.legacy_skill_path("opencode")
+        unmanaged.mkdir(parents=True)
+        (unmanaged / "foreign.txt").write_text("mine", encoding="utf-8")
+        target = self._tmpdir / "elsewhere"
+        target.mkdir()
+        (target / "foreign.txt").write_text("mine", encoding="utf-8")
+        linked = self.legacy_skill_path("claude")
+        linked.parent.mkdir(parents=True)
+        os.symlink(str(target), str(linked))
+        proc = self.run_installer(["--uninstall"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((unmanaged / "foreign.txt").read_text(encoding="utf-8"), "mine")
+        self.assertTrue(linked.is_symlink())
+        self.assertEqual((target / "foreign.txt").read_text(encoding="utf-8"), "mine")
+
+    def test_uninstall_keeps_foreign_legacy_command_without_sentinel(self):
+        self.seed_legacy_client("opencode")
+        command = self.legacy_command_path("opencode")
+        foreign = "---\ndescription: foreign\n---\nnot ours\n"
+        command.write_text(foreign, encoding="utf-8")
+        proc = self.run_installer(["--uninstall"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(command.read_text(encoding="utf-8"), foreign)
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+
+    def test_uninstall_keeps_user_modified_legacy_command_even_with_force(self):
+        self.seed_legacy_client("opencode")
+        command = self.legacy_command_path("opencode")
+        command.write_text(command.read_text(encoding="utf-8") + "local edit\n", encoding="utf-8")
+        proc = self.run_installer(["--uninstall", "--force"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(command.exists())
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+
+    def test_uninstall_keeps_orphan_legacy_command(self):
+        command = self.legacy_command_path("opencode")
+        command.parent.mkdir(parents=True)
+        body = "---\ndescription: orphan\n---\n%s\nforeign\n" % LEGACY_SENTINEL
+        command.write_text(body, encoding="utf-8")
+        proc = self.run_installer(["--uninstall"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(command.read_text(encoding="utf-8"), body)
+
+    def test_uninstall_legacy_command_unlink_failure_skips_legacy_root(self):
+        self.seed_legacy_client("opencode")
+        inst = self.make_installer()
+
+        def broken_unlink(path):
+            raise OSError("simulated legacy command unlink failure")
+
+        inst._unlink = broken_unlink
+        self.assertEqual(inst.uninstall(), 1)
+        self.assertTrue(self.legacy_command_path("opencode").is_file())
+        self.assertTrue((self.legacy_skill_path("opencode") / LEGACY_MANIFEST_NAME).is_file())
+        inst._unlink = os.unlink
+        self.assertEqual(inst.uninstall(), 0)
+        self.assertFalse(self.legacy_command_path("opencode").exists())
+        self.assertFalse(self.legacy_skill_path("opencode").exists())
+
+    def test_recovery_removes_legacy_staging_and_stale_bak_when_root_exists(self):
+        legacy_root = self.legacy_skill_path("opencode")
+        legacy_root.mkdir(parents=True)
+        (legacy_root / "keep.txt").write_text("keep", encoding="utf-8")
+        parent = self.skills_parent("opencode")
+        bak = parent / LEGACY_BAK_NAME
+        bak.mkdir()
+        staging = parent / (LEGACY_TMP_PREFIX + "999")
+        staging.mkdir()
+        command_parent = self.legacy_command_path("opencode").parent
+        command_parent.mkdir(parents=True)
+        command_tmp = command_parent / (LEGACY_COMMAND_NAME + ".tmp.999")
+        command_tmp.write_text("half", encoding="utf-8")
+        self.make_installer().recover(apply=True)
+        self.assertTrue((legacy_root / "keep.txt").is_file())
+        self.assertFalse(bak.exists())
+        self.assertFalse(staging.exists())
+        self.assertFalse(command_tmp.exists())
+
+    def test_recovery_restores_legacy_bak_when_legacy_root_missing(self):
+        bak = self.skills_parent("opencode") / LEGACY_BAK_NAME
+        self.seed_legacy(bak, None)
+        self.make_installer().recover(apply=True)
+        legacy_root = self.legacy_skill_path("opencode")
+        self.assertTrue((legacy_root / "SKILL.md").is_file())
+        self.assertFalse(bak.exists())
+        proc = self.install_client("opencode")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(legacy_root.exists())
+        self.assertTrue((self.skill_path("opencode") / "SKILL.md").is_file())
+
+    def test_recovery_restored_legacy_root_without_manifest_aborts(self):
+        bak = self.skills_parent("claude") / LEGACY_BAK_NAME
+        bak.mkdir(parents=True)
+        (bak / "foreign.txt").write_text("mine", encoding="utf-8")
+        self.make_installer().recover(apply=True)
+        legacy_root = self.legacy_skill_path("claude")
+        self.assertTrue((legacy_root / "foreign.txt").is_file())
+        proc = self.install_client("claude")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual((legacy_root / "foreign.txt").read_text(encoding="utf-8"), "mine")
+        self.assertFalse(self.skill_path("claude").exists())
 
 
 class RepositoryTests(unittest.TestCase):
@@ -870,6 +1257,8 @@ class RepositoryTests(unittest.TestCase):
             "只改",
             "看 N",
             "[待用户确认]",
+            "<!-- docanchor:managed -->",
+            "<!-- eng-doc-guard:managed -->",
         ]
         for literal in pinned:
             self.assertIn(literal, text)
@@ -883,6 +1272,7 @@ class RepositoryTests(unittest.TestCase):
             r"≥\s*3[\s-]+decoupled",
             r"3[–-]5\s+(?:representative\s+)?examples",
             r"≤\s*8\s+items",
+            r"1[–-]3\s*(?:line|行)",
         )
 
         def assert_no_caps(path, text):
@@ -890,7 +1280,7 @@ class RepositoryTests(unittest.TestCase):
                 matches = re.findall(pattern, text)
                 self.assertEqual(matches, [], "%s matches banned cap %r" % (path, pattern))
 
-        for rel in ("SKILL.md", "references/examples.md"):
+        for rel in ("SKILL.md", "references/readme-guide.md", "references/agents-guide.md", "references/architecture-guide.md"):
             assert_no_caps(rel, (REPO / rel).read_text(encoding="utf-8"))
 
         fixtures = TESTS_DIR / "acceptance-fixtures.md"
@@ -901,75 +1291,121 @@ class RepositoryTests(unittest.TestCase):
         assert_no_caps(str(fixtures), remainder)
 
     def test_repo_governed_docs_carry_managed_sentinel(self):
-        sentinel = "<!-- eng-doc-guard:managed -->"
-        for rel in ("README.md", "AGENTS.md", "docs/design-rationale.md"):
+        sentinel = "<!-- docanchor:managed -->"
+        for rel in ("README.md", "AGENTS.md", "docs/architecture.md"):
             path = REPO / rel
             self.assertTrue(path.is_file(), "%s is missing" % rel)
             self.assertGreater(path.stat().st_size, 0, "%s is empty" % rel)
             first_line = path.read_text(encoding="utf-8").splitlines()[0]
             self.assertEqual(first_line, sentinel, "%s line 1 is not the managed sentinel" % rel)
 
-    def test_iron_law_4_orthogonality_and_no_inferability_bleed(self):
-        # Check 1 — SKILL.md slices: bare "- directory trees;" stays in the Iron Law #2
-        # block only; the Iron Law #4 block and the Architecture Map lens block carry
-        # the non-circular wording and no Iron Law #2 inferability wording.
+    def test_progressive_disclosure_backbone_content(self):
         skill = (REPO / "SKILL.md").read_text(encoding="utf-8")
-        il2 = slice_between(skill, "**Iron Law #2:", "**Iron Law #3:", "SKILL.md Iron Law #2 block")
-        il4 = slice_between(skill, "**Iron Law #4:", "## 4.", "SKILL.md Iron Law #4 block")
-        lens = slice_between(
-            skill, "### 3. Architecture Map", "### 4. Design Rationale", "SKILL.md Architecture Map lens block"
+        # The backbone routes single-role work to the three guides by path.
+        for guide in ("references/readme-guide.md", "references/agents-guide.md", "references/architecture-guide.md"):
+            self.assertIn(guide, skill, "SKILL.md lost the on-demand route to %s" % guide)
+        # Both managed sentinels are present; the legacy sentinel appears exactly once
+        # in the whole file (non-overlapping count, not a per-line count), inside the
+        # backward-compatibility clause sentence, which also carries the new sentinel.
+        self.assertIn("<!-- docanchor:managed -->", skill)
+        self.assertEqual(
+            skill.count("<!-- eng-doc-guard:managed -->"), 1,
+            "legacy sentinel must appear exactly once in SKILL.md (non-overlapping count)",
         )
-        self.assertIn(
-            "- directory trees;", il2,
-            "SKILL.md Iron Law #2 block lost the bare '- directory trees;' eviction",
-        )
-        self.assertNotIn(
-            "- directory trees;", il4,
-            "SKILL.md Iron Law #4 block must not keep the bare '- directory trees;' blanket tree ban",
-        )
-        self.assertIn(
-            "- file-level or deep directory trees", il4,
-            "SKILL.md Iron Law #4 block must use the '- file-level or deep directory trees' non-circular wording",
-        )
-        for phrase in ("code-identifiable", "a file search answers"):
-            self.assertNotIn(
-                phrase, il4,
-                "SKILL.md Iron Law #4 block bleeds the Iron Law #2 inferability phrase %r" % phrase,
-            )
-            self.assertNotIn(
-                phrase, lens,
-                "SKILL.md Architecture Map lens block bleeds the Iron Law #2 inferability phrase %r" % phrase,
+        compat_line = next(line for line in skill.splitlines() if "<!-- eng-doc-guard:managed -->" in line)
+        self.assertIn("<!-- docanchor:managed -->", compat_line)
+        self.assertIn("likewise treated as managed", compat_line)
+        # Suffix-form recognition mirrors the new sentinel's first-line rule.
+        self.assertIn("starts with `<!-- eng-doc-guard:managed `", compat_line)
+        self.assertIn("ends with `-->`", compat_line)
+        # Command argument line carries the five v2 modes and no `design` argument.
+        self.assertIn("all | readme | agents | arch | sync", skill)
+        self.assertNotIn("| design |", skill)
+        # The §2 maintenance scope admits card-created sink-down sub-maps.
+        self.assertIn("docs/architecture/<subsystem>.md", skill)
+        self.assertIn("managed sub-maps of the Architecture Map role", skill)
+        # No retired /eng-doc-guard command self-reference anywhere in the payload.
+        for rel in ("SKILL.md", "references/readme-guide.md", "references/agents-guide.md", "references/architecture-guide.md"):
+            text = (REPO / rel).read_text(encoding="utf-8")
+            hits = [line for line in text.splitlines() if "/eng-doc-guard" in line]
+            self.assertEqual(
+                hits, [],
+                "%s self-references the retired /eng-doc-guard command: %r" % (rel, hits),
             )
 
-        # Check 2 — references/examples.md A6 slice (to EOF): no inferability wording.
-        a6 = slice_between(
-            (REPO / "references" / "examples.md").read_text(encoding="utf-8"),
-            "### A6.", None, "references/examples.md A6 slice",
+    def test_iron_law_4_orthogonality_and_no_inferability_bleed(self):
+        # Check 1 — guide slices: bare "- directory trees;" stays in the agents-guide
+        # Iron Law #2 eviction block only; the architecture-guide eviction block
+        # carries the non-circular wording and no Iron Law #2 inferability wording.
+        agents = (REPO / "references" / "agents-guide.md").read_text(encoding="utf-8")
+        arch = (REPO / "references" / "architecture-guide.md").read_text(encoding="utf-8")
+        il2 = slice_between(agents, "## Iron Law #2:", "## The L0", "agents-guide Iron Law #2 block")
+        evict = slice_between(arch, "## Eviction Red Lines", "## Right-Sizing", "architecture-guide eviction block")
+        il2_hits = [line for line in il2.splitlines() if "- directory trees;" in line]
+        self.assertTrue(
+            il2_hits,
+            "agents-guide Iron Law #2 block lost the bare '- directory trees;' eviction",
+        )
+        evict_tree_hits = [
+            line for line in evict.splitlines() if "- file-level or deep directory trees" in line
+        ]
+        self.assertTrue(
+            evict_tree_hits,
+            "architecture-guide eviction block lost the '- file-level or deep directory trees' non-circular wording",
+        )
+        blanket_hits = [line for line in evict.splitlines() if "- directory trees;" in line]
+        self.assertEqual(
+            blanket_hits, [],
+            "architecture-guide eviction block must not keep the bare '- directory trees;' blanket tree ban",
+        )
+        for phrase in ("code-identifiable", "a file search answers"):
+            bleed_hits = [line for line in evict.splitlines() if phrase in line]
+            self.assertEqual(
+                bleed_hits, [],
+                "architecture-guide eviction block bleeds the Iron Law #2 inferability phrase %r" % phrase,
+            )
+
+        # Check 2 — architecture-guide A6 example slice only (ends at the A5 heading):
+        # the key content anchor must still be present, and no inferability wording.
+        a6 = slice_between(arch, "### A6.", "### A5.", "architecture-guide A6 example slice")
+        anchor_hits = [
+            line for line in a6.splitlines()
+            if "persisted to the outbox before any network call" in line
+        ]
+        self.assertTrue(
+            anchor_hits,
+            "architecture-guide A6 slice lost its persist-before-sync invariant anchor",
         )
         for phrase in ("a file search answers", "not rediscoverable in one step", "code-identifiable"):
             self.assertNotIn(
                 phrase, a6,
-                "references/examples.md A6 slice contains the Iron Law #2 inferability phrase %r" % phrase,
+                "architecture-guide A6 example slice contains the Iron Law #2 inferability phrase %r" % phrase,
             )
 
-        # Check 3 — acceptance-fixtures.md QS2 slice: no Iron Law #4 line cites the phrases.
+        # Check 3 — acceptance-fixtures.md QS2 slice: the architecture eviction lines
+        # cite Iron Law #3 (Pace Layering) — the map is exempt from Iron Law #2, so no
+        # Iron Law #3 line carries the Iron Law #2 inferability phrasing.
         fixtures = (TESTS_DIR / "acceptance-fixtures.md").read_text(encoding="utf-8")
         qs2 = slice_between(fixtures, "## QS2", "## QS3", "acceptance-fixtures.md QS2 slice")
-        for line in qs2.splitlines():
-            if "Iron Law #4" not in line:
-                continue
+        il3_lines = [line for line in qs2.splitlines() if "Iron Law #3" in line]
+        self.assertTrue(
+            il3_lines,
+            "acceptance-fixtures.md QS2 slice lost its Iron Law #3 citation lines",
+        )
+        for line in il3_lines:
             for phrase in ("a file search answers", "code-identifiable"):
                 self.assertNotIn(
                     phrase, line,
-                    "acceptance-fixtures.md QS2 slice has an Iron Law #4 line citing %r: %s" % (phrase, line),
+                    "acceptance-fixtures.md QS2 slice has an Iron Law #3 line citing %r: %s" % (phrase, line),
                 )
 
-        # Check 4 — docs/design-rationale.md: zero skill meta-jargon.
-        rationale = (REPO / "docs" / "design-rationale.md").read_text(encoding="utf-8")
-        self.assertNotIn(
-            "Iron Law", rationale,
-            "docs/design-rationale.md contains the skill meta-jargon 'Iron Law'",
-        )
+        # Check 4 — docs/architecture.md: zero skill meta-jargon.
+        architecture = (REPO / "docs" / "architecture.md").read_text(encoding="utf-8")
+        for jargon in ("Iron Law", "Seven-Way Disposition", "Allowed sections"):
+            self.assertNotIn(
+                jargon, architecture,
+                "docs/architecture.md contains the skill meta-jargon %r" % jargon,
+            )
 
 
 if __name__ == "__main__":
